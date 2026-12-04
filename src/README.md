@@ -29,8 +29,18 @@ A super simple FastAPI application that allows students to view and sign up for 
 
 | Method | Endpoint                                                          | Description                                                         |
 | ------ | ----------------------------------------------------------------- | ------------------------------------------------------------------- |
-| GET    | `/activities`                                                     | Get all activities with their details and current participant count |
-| POST   | `/activities/{activity_name}/signup?email=student@mergington.edu` | Sign up for an activity                                             |
+| GET    | `/activities`                                                     | Get activities and participant counts, without participant emails   |
+| POST   | `/activities/{activity_name}/signup?email=student@mergington.edu` | Sign up and receive a private cancellation receipt                  |
+| GET    | `/activities/{activity_name}/registration`                        | View your registration using its receipt                            |
+| DELETE | `/activities/{activity_name}/unregister`                          | Cancel your registration using its receipt                           |
+
+Send the receipt in the `Authorization: Bearer <receipt>` header when viewing
+or cancelling a registration. Treat it as a secret: it authorizes access to
+that registration. Receipts and registrations are stored in memory and are
+cleared when the server restarts. Receipts are issued only for new signups;
+existing seeded registrations do not have a self-service cancellation receipt.
+Teacher-initiated cancellation is not available until the application has a
+secure teacher authentication system.
 
 ## Data Model
 
