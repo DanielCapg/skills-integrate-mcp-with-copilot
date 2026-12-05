@@ -4,6 +4,37 @@ document.addEventListener("DOMContentLoaded", () => {
   const signupForm = document.getElementById("signup-form");
   const messageDiv = document.getElementById("message");
 
+  function receiptStorageKey(activity) {
+    return `registration-receipt:${activity}`;
+  }
+
+  function getReceipt(activity) {
+    try {
+      return localStorage.getItem(receiptStorageKey(activity));
+    } catch (error) {
+      console.error("Could not read registration receipt:", error);
+      return null;
+    }
+  }
+
+  function saveReceipt(activity, receipt) {
+    try {
+      localStorage.setItem(receiptStorageKey(activity), receipt);
+      return true;
+    } catch (error) {
+      console.error("Could not save registration receipt:", error);
+      return false;
+    }
+  }
+
+  function removeReceipt(activity) {
+    try {
+      localStorage.removeItem(receiptStorageKey(activity));
+    } catch (error) {
+      console.error("Could not remove registration receipt:", error);
+    }
+  }
+
   // Function to fetch activities from API
   async function fetchActivities() {
     try {
@@ -14,52 +45,70 @@ document.addEventListener("DOMContentLoaded", () => {
       activitiesList.innerHTML = "";
 
       // Populate activities list
-      Object.entries(activities).forEach(([name, details]) => {
+      for (const [name, details] of Object.entries(activities)) {
         const activityCard = document.createElement("div");
         activityCard.className = "activity-card";
 
-        const spotsLeft =
-          details.max_participants - details.participants.length;
-
-        // Create participants HTML with delete icons instead of bullet points
-        const participantsHTML =
-          details.participants.length > 0
-            ? `<div class="participants-section">
-              <h5>Participants:</h5>
-              <ul class="participants-list">
-                ${details.participants
-                  .map(
-                    (email) =>
-                      `<li><span class="participant-email">${email}</span><button class="delete-btn" data-activity="${name}" data-email="${email}">❌</button></li>`
-                  )
-                  .join("")}
-              </ul>
-            </div>`
-            : `<p><em>No participants yet</em></p>`;
+        const spotsLeft = details.max_participants - details.participant_count;
 
         activityCard.innerHTML = `
           <h4>${name}</h4>
           <p>${details.description}</p>
           <p><strong>Schedule:</strong> ${details.schedule}</p>
           <p><strong>Availability:</strong> ${spotsLeft} spots left</p>
-          <div class="participants-container">
-            ${participantsHTML}
-          </div>
+          <p>
+            <strong>Registered participants:</strong> ${details.participant_count}
+          </p>
         `;
 
         activitiesList.appendChild(activityCard);
+
+        const receipt = getReceipt(name);
+        if (receipt) {
+          const registrationDetails = document.createElement("p");
+          registrationDetails.textContent = "Loading your registration...";
+          activityCard.appendChild(registrationDetails);
+
+          try {
+            const response = await fetch(
+              `/activities/${encodeURIComponent(name)}/registration`,
+              {
+                headers: { Authorization: `Bearer ${receipt}` },
+              }
+            );
+            const result = await response.json();
+
+            if (response.ok) {
+              registrationDetails.textContent = `Your registration: ${result.email}`;
+              const cancelButton = document.createElement("button");
+              cancelButton.className = "cancel-registration-btn";
+              cancelButton.dataset.activity = name;
+              cancelButton.textContent = "Cancel my registration";
+              activityCard.appendChild(cancelButton);
+            } else {
+              registrationDetails.textContent =
+                result.detail || "Could not load your registration.";
+            }
+          } catch (error) {
+            registrationDetails.textContent =
+              "Could not load your registration. Please try again.";
+            console.error("Error fetching registration:", error);
+          }
+        }
 
         // Add option to select dropdown
         const option = document.createElement("option");
         option.value = name;
         option.textContent = name;
         activitySelect.appendChild(option);
-      });
+      }
 
-      // Add event listeners to delete buttons
-      document.querySelectorAll(".delete-btn").forEach((button) => {
-        button.addEventListener("click", handleUnregister);
-      });
+      // Add event listeners to cancellation buttons
+      document
+        .querySelectorAll(".cancel-registration-btn")
+        .forEach((button) => {
+          button.addEventListener("click", handleUnregister);
+        });
     } catch (error) {
       activitiesList.innerHTML =
         "<p>Failed to load activities. Please try again later.</p>";
@@ -71,15 +120,22 @@ document.addEventListener("DOMContentLoaded", () => {
   async function handleUnregister(event) {
     const button = event.target;
     const activity = button.getAttribute("data-activity");
-    const email = button.getAttribute("data-email");
+    const receipt = getReceipt(activity);
+
+    if (!receipt) {
+      messageDiv.textContent =
+        "Your registration receipt is not available in this browser.";
+      messageDiv.className = "error";
+      messageDiv.classList.remove("hidden");
+      return;
+    }
 
     try {
       const response = await fetch(
-        `/activities/${encodeURIComponent(
-          activity
-        )}/unregister?email=${encodeURIComponent(email)}`,
+        `/activities/${encodeURIComponent(activity)}/unregister`,
         {
           method: "DELETE",
+          headers: { Authorization: `Bearer ${receipt}` },
         }
       );
 
@@ -88,6 +144,7 @@ document.addEventListener("DOMContentLoaded", () => {
       if (response.ok) {
         messageDiv.textContent = result.message;
         messageDiv.className = "success";
+        removeReceipt(activity);
 
         // Refresh activities list to show updated participants
         fetchActivities();
@@ -130,7 +187,10 @@ document.addEventListener("DOMContentLoaded", () => {
       const result = await response.json();
 
       if (response.ok) {
-        messageDiv.textContent = result.message;
+        const receiptSaved = saveReceipt(activity, result.receipt);
+        messageDiv.textContent = receiptSaved
+          ? result.message
+          : `${result.message}. Save this cancellation receipt: ${result.receipt}`;
         messageDiv.className = "success";
         signupForm.reset();
 

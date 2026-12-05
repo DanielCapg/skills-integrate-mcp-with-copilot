@@ -5,14 +5,18 @@ A super simple FastAPI application that allows students to view and sign up
 for extracurricular activities at Mergington High School.
 """
 
-from fastapi import FastAPI, HTTPException
-from fastapi.staticfiles import StaticFiles
-from fastapi.responses import RedirectResponse
 import os
+import secrets
 from pathlib import Path
+
+from fastapi import Depends, FastAPI, HTTPException
+from fastapi.responses import RedirectResponse
+from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
+from fastapi.staticfiles import StaticFiles
 
 app = FastAPI(title="Mergington High School API",
               description="API for viewing and signing up for extracurricular activities")
+bearer_scheme = HTTPBearer(auto_error=False)
 
 # Mount the static files directory
 current_dir = Path(__file__).parent
@@ -77,6 +81,9 @@ activities = {
     }
 }
 
+# Receipts are kept separately so they are never included in public activity data.
+registration_receipts: dict[str, tuple[str, str]] = {}
+
 
 @app.get("/")
 def root():
@@ -85,7 +92,15 @@ def root():
 
 @app.get("/activities")
 def get_activities():
-    return activities
+    return {
+        name: {
+            "description": activity["description"],
+            "schedule": activity["schedule"],
+            "max_participants": activity["max_participants"],
+            "participant_count": len(activity["participants"]),
+        }
+        for name, activity in activities.items()
+    }
 
 
 @app.post("/activities/{activity_name}/signup")
@@ -107,26 +122,73 @@ def signup_for_activity(activity_name: str, email: str):
 
     # Add student
     activity["participants"].append(email)
-    return {"message": f"Signed up {email} for {activity_name}"}
+    receipt = secrets.token_urlsafe(32)
+    registration_receipts[receipt] = (activity_name, email)
+    return {
+        "message": f"Signed up {email} for {activity_name}",
+        "receipt": receipt,
+    }
 
 
-@app.delete("/activities/{activity_name}/unregister")
-def unregister_from_activity(activity_name: str, email: str):
-    """Unregister a student from an activity"""
+def _registration_for_receipt(
+    activity_name: str,
+    credentials: HTTPAuthorizationCredentials | None,
+) -> tuple[str, str]:
+    if credentials is None:
+        raise HTTPException(
+            status_code=401,
+            detail="A valid registration receipt is required",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+
+    registration = registration_receipts.get(credentials.credentials)
+    if registration is None or registration[0] != activity_name:
+        raise HTTPException(
+            status_code=401,
+            detail="A valid registration receipt is required",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+
+    email = registration[1]
+    if email not in activities[activity_name]["participants"]:
+        del registration_receipts[credentials.credentials]
+        raise HTTPException(
+            status_code=401,
+            detail="A valid registration receipt is required",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+
+    return credentials.credentials, email
+
+
+@app.get("/activities/{activity_name}/registration")
+def get_registration(
+    activity_name: str,
+    credentials: HTTPAuthorizationCredentials | None = Depends(bearer_scheme),
+):
+    """View the registration associated with a receipt."""
     # Validate activity exists
     if activity_name not in activities:
         raise HTTPException(status_code=404, detail="Activity not found")
 
-    # Get the specific activity
-    activity = activities[activity_name]
+    _, email = _registration_for_receipt(activity_name, credentials)
+    return {"activity": activity_name, "email": email}
 
-    # Validate student is signed up
-    if email not in activity["participants"]:
-        raise HTTPException(
-            status_code=400,
-            detail="Student is not signed up for this activity"
-        )
+
+@app.delete("/activities/{activity_name}/unregister")
+def unregister_from_activity(
+    activity_name: str,
+    credentials: HTTPAuthorizationCredentials | None = Depends(bearer_scheme),
+):
+    """Unregister the participant identified by a registration receipt."""
+    # Validate activity exists
+    if activity_name not in activities:
+        raise HTTPException(status_code=404, detail="Activity not found")
+
+    receipt, email = _registration_for_receipt(activity_name, credentials)
+    activity = activities[activity_name]
 
     # Remove student
     activity["participants"].remove(email)
+    del registration_receipts[receipt]
     return {"message": f"Unregistered {email} from {activity_name}"}
